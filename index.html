@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="az">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1f7a4d">
+<link rel="manifest" href="manifest.json">
+<title>Satış və Borc</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,Arial,sans-serif;background:#f3f5f4;color:#1b1b1b}
+header{background:#1f7a4d;color:#fff;padding:14px 16px;font-size:18px;font-weight:600}
+nav{display:flex;background:#fff;position:sticky;top:0;box-shadow:0 1px 3px #0002}
+nav button{flex:1;padding:12px;border:0;background:none;font-size:15px;border-bottom:3px solid transparent}
+nav button.on{border-color:#1f7a4d;color:#1f7a4d;font-weight:600}
+main{padding:14px;max-width:600px;margin:auto}
+.card{background:#fff;border-radius:10px;padding:14px;margin-bottom:12px;box-shadow:0 1px 3px #0001}
+input,select{width:100%;padding:11px;margin:5px 0;border:1px solid #ccc;border-radius:8px;font-size:16px}
+.btn{width:100%;padding:12px;border:0;border-radius:8px;background:#1f7a4d;color:#fff;font-size:16px;margin-top:6px}
+.btn.alt{background:#555}
+.row{display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid #eee}
+.row:last-child{border:0}
+.big{font-size:20px;font-weight:700}
+.red{color:#c0392b}
+small{color:#777}
+.x{background:none;border:0;color:#c0392b;font-size:18px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.stat{background:#eef6f1;border-radius:8px;padding:10px}
+</style>
+</head>
+<body>
+<header>Satış və Borc</header>
+<nav>
+  <button class="on" data-t="sale">Satış</button>
+  <button data-t="debt">Borclar</button>
+  <button data-t="rep">Hesabat</button>
+</nav>
+<main>
+  <section id="sale">
+    <div class="card">
+      <input id="item" placeholder="Mal (məs: Çörək)">
+      <div class="grid">
+        <input id="qty" type="number" value="1" min="0" step="any" inputmode="decimal">
+        <input id="price" type="number" placeholder="Qiymət ₼" step="any" inputmode="decimal">
+      </div>
+      <select id="mode">
+        <option value="cash">Nağd</option>
+        <option value="credit">Nisyə (borca yaz)</option>
+      </select>
+      <input id="cust" list="custs" placeholder="Müştəri adı" style="display:none">
+      <datalist id="custs"></datalist>
+      <button class="btn" onclick="addSale()">Satışı yaz</button>
+    </div>
+    <div class="card"><b>Bu günkü satışlar</b><div id="todayList"></div></div>
+  </section>
+
+  <section id="debt" hidden>
+    <div class="card"><b>Borclu müştərilər</b><div id="debtList"></div></div>
+  </section>
+
+  <section id="rep" hidden>
+    <div class="card" id="concl"></div>
+    <div class="card grid" id="stats"></div>
+    <div class="card">
+      <b>Ehtiyat nüsxəsi</b>
+      <button class="btn" onclick="exp()">Yüklə (saxla)</button>
+      <button class="btn alt" onclick="$('file').click()">Bərpa et</button>
+      <input type="file" id="file" accept=".json" hidden onchange="imp(event)">
+    </div>
+  </section>
+</main>
+
+<script>
+const KEY='satis_borc_v1';
+let db=JSON.parse(localStorage.getItem(KEY)||'{"sales":[],"pays":[]}');
+let cur=[];
+const save=()=>localStorage.setItem(KEY,JSON.stringify(db));
+const $=id=>document.getElementById(id);
+const day=ts=>new Date(ts).toLocaleDateString('en-CA');
+const today=()=>day(Date.now());
+const money=n=>(Math.round(n*100)/100).toFixed(2)+' ₼';
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function debts(){
+  const m={};
+  db.sales.filter(s=>s.mode==='credit').forEach(s=>{
+    const k=s.cust.toLowerCase();
+    m[k]=m[k]||{name:s.cust,d:0};
+    m[k].d+=s.total;
+  });
+  db.pays.forEach(p=>{
+    const k=p.cust.toLowerCase();
+    m[k]=m[k]||{name:p.cust,d:0};
+    m[k].d-=p.amount;
+  });
+  return Object.values(m).filter(x=>x.d>0.005).sort((a,b)=>b.d-a.d);
+}
+
+function addSale(){
+  const item=$('item').value.trim();
+  const qty=parseFloat($('qty').value)||0;
+  const price=parseFloat($('price').value)||0;
+  const mode=$('mode').value;
+  const cust=$('cust').value.trim();
+  if(!item||qty<=0||price<=0){alert('Mal, miqdar və qiyməti düzgün yaz');return}
+  if(mode==='credit'&&!cust){alert('Nisyə üçün müştəri adını yaz');return}
+  db.sales.push({id:Date.now(),ts:Date.now(),item,qty,price,total:qty*price,mode,cust:mode==='credit'?cust:''});
+  save();
+  $('item').value='';$('price').value='';$('cust').value='';$('qty').value=1;
+  render();
+}
+
+function delSale(id){
+  if(!confirm('Bu satış silinsin?'))return;
+  db.sales=db.sales.filter(s=>s.id!==id);
+  save();render();
+}
+
+function pay(i){
+  const c=cur[i];
+  const a=parseFloat(prompt(c.name+' borcu: '+money(c.d)+'\nNə qədər ödədi?'));
+  if(!a||a<=0)return;
+  if(a>c.d+0.005){alert('Ödəniş borcdan çoxdur');return}
+  db.pays.push({id:Date.now(),ts:Date.now(),cust:c.name,amount:a});
+  save();render();
+}
+
+function render(){
+  const t=today();
+  const dS=db.sales.filter(s=>day(s.ts)===t);
+  $('todayList').innerHTML=dS.length?dS.slice().reverse().map(s=>
+    `<div class="row"><div>${esc(s.item)}<br><small>${s.qty} × ${s.price}${s.mode==='credit'?' · nisyə: '+esc(s.cust):''}</small></div>
+     <div>${money(s.total)} <button class="x" onclick="delSale(${s.id})">✕</button></div></div>`).join('')
+    :'<br><small>Bu gün hələ satış yoxdur</small>';
+
+  cur=debts();
+  $('debtList').innerHTML=cur.length?cur.map((c,i)=>
+    `<div class="row"><div>${esc(c.name)}<br><b class="red">${money(c.d)}</b></div>
+     <button class="btn" style="width:auto;padding:8px 14px" onclick="pay(${i})">Ödəniş</button></div>`).join('')
+    :'<br><small>Borclu yoxdur</small>';
+
+  $('custs').innerHTML=[...new Set(db.sales.filter(s=>s.cust).map(s=>s.cust))]
+    .map(n=>`<option value="${esc(n)}">`).join('');
+
+  const sum=a=>a.reduce((x,y)=>x+y.total,0);
+  const total=sum(dS);
+  const cash=sum(dS.filter(s=>s.mode==='cash'));
+  const cred=total-cash;
+  const pays=db.pays.filter(p=>day(p.ts)===t).reduce((x,p)=>x+p.amount,0);
+  const allDebt=cur.reduce((x,c)=>x+c.d,0);
+  $('stats').innerHTML=[['Satış',total],['Nağd',cash],['Nisyə',cred],['Borc ödənişi',pays],['Kassaya girən',cash+pays],['Ümumi borc',allDebt]]
+    .map(([a,b])=>`<div class="stat"><small>${a}</small><div class="big">${money(b)}</div></div>`).join('');
+
+  const byItem={};
+  dS.forEach(s=>byItem[s.item]=(byItem[s.item]||0)+s.total);
+  const top=Object.entries(byItem).sort((a,b)=>b[1]-a[1])[0];
+  const big=cur[0];
+  $('concl').innerHTML=dS.length
+    ?`<b>Gün nəticəsi:</b> ${dS.length} satış, cəmi ${money(total)}. Kassaya ${money(cash+pays)} girdi, ${money(cred)} nisyə getdi. `
+      +(top?`Ən çox gəlir gətirən mal: <b>${esc(top[0])}</b>. `:'')
+      +(big?`Ən böyük borclu: <b>${esc(big.name)}</b> (${money(big.d)}).`:'Borclu yoxdur.')
+    :'<b>Gün nəticəsi:</b> Bu gün hələ satış yoxdur.';
+}
+
+function exp(){
+  const b=new Blob([JSON.stringify(db)],{type:'application/json'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(b);
+  a.download='satis-ehtiyat-'+today()+'.json';
+  a.click();
+}
+
+function imp(e){
+  const f=e.target.files[0];
+  if(!f)return;
+  const r=new FileReader();
+  r.onload=()=>{
+    try{
+      const d=JSON.parse(r.result);
+      if(!d.sales||!d.pays)throw 0;
+      db=d;save();render();alert('Məlumat bərpa olundu');
+    }catch{alert('Fayl səhvdir')}
+  };
+  r.readAsText(f);
+}
+
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));
+  ['sale','debt','rep'].forEach(id=>$(id).hidden=id!==b.dataset.t);
+  render();
+});
+$('mode').onchange=()=>$('cust').style.display=$('mode').value==='credit'?'block':'none';
+
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+render();
+</script>
+</body>
+</html>
