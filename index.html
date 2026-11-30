@@ -53,6 +53,12 @@ small{color:#777}
 
 <div id="app" hidden>
   <header><span>Satış və Borc</span><span id="sync"></span></header>
+  <div id="verify" class="card" hidden style="margin:10px 14px;background:#fff6e0">
+    <b>E-poçt təsdiqlənməyib.</b><br>
+    <small>E-poçtuna gələn linkə bas, sonra aşağıdakı "Təsdiqlədim" düyməsini bas.</small>
+    <button class="btn" onclick="checkVerified()">Təsdiqlədim</button>
+    <button class="btn alt" onclick="resendVerify()">Linki yenidən göndər</button>
+  </div>
   <nav>
     <button class="on" data-t="sale">Satış</button>
     <button data-t="debt">Borclar</button>
@@ -109,7 +115,7 @@ setTimeout(function(){
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
-import { getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
+import { getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, sendEmailVerification } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, deleteDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
 
 window.__ok=true;
@@ -159,7 +165,10 @@ window.doLogin=async()=>{
 };
 window.doSignup=async()=>{
   setMsg('');
-  try{await createUserWithEmailAndPassword(auth,em(),pw())}catch(e){setMsg(errText(e))}
+  try{
+    const c=await createUserWithEmailAndPassword(auth,em(),pw());
+    sendEmailVerification(c.user).catch(()=>{});
+  }catch(e){setMsg(errText(e))}
 };
 window.doReset=async()=>{
   if(!em()){setMsg('Əvvəl e-poçtu yaz');return}
@@ -169,161 +178,21 @@ window.doReset=async()=>{
   }catch(e){setMsg(errText(e))}
 };
 window.doLogout=()=>{if(confirm('Hesabdan çıxılsın?'))signOut(auth)};
-$('pass').addEventListener('keydown',e=>{if(e.key==='Enter')window.doLogin()});
 
-onAuthStateChanged(auth,user=>{
-  unsubs.forEach(u=>u());unsubs=[];
-  db={sales:[],pays:[]};
-  $('splash').hidden=true;
-  if(user){
-    uid=user.uid;
-    $('auth').hidden=true;
-    $('app').hidden=false;
-    $('who').textContent=user.email;
-    listen('sales');
-    listen('pays');
-    render();
-  }else{
-    uid=null;
-    $('app').hidden=true;
-    $('auth').hidden=false;
-    $('pass').value='';
-  }
-});
-
-/* ---------- Bulud məlumatı ---------- */
-function listen(name){
-  const key=name==='sales'?'s':'p';
-  unsubs.push(onSnapshot(collection(fs,'users',uid,name),{includeMetadataChanges:true},snap=>{
-    db[name]=snap.docs.map(d=>d.data()).sort((a,b)=>a.ts-b.ts);
-    pend[key]=snap.metadata.hasPendingWrites;
-    render();
-  },err=>{console.error(err);$('sync').textContent='Xəta: məlumat oxunmadı'}));
-}
-
-function debts(){
-  const m={};
-  db.sales.filter(s=>s.mode==='credit').forEach(s=>{
-    const k=s.cust.toLowerCase();
-    m[k]=m[k]||{name:s.cust,d:0};
-    m[k].d+=s.total;
-  });
-  db.pays.forEach(p=>{
-    const k=p.cust.toLowerCase();
-    m[k]=m[k]||{name:p.cust,d:0};
-    m[k].d-=p.amount;
-  });
-  return Object.values(m).filter(x=>x.d>0.005).sort((a,b)=>b.d-a.d);
-}
-
-window.addSale=()=>{
-  const item=$('item').value.trim();
-  const qty=parseFloat($('qty').value)||0;
-  const price=parseFloat($('price').value)||0;
-  const mode=$('mode').value;
-  const cust=$('cust').value.trim();
-  if(!item||qty<=0||price<=0){alert('Mal, miqdar və qiyməti düzgün yaz');return}
-  if(mode==='credit'&&!cust){alert('Nisyə üçün müştəri adını yaz');return}
-  const id=Date.now();
-  setDoc(doc(fs,'users',uid,'sales',String(id)),{
-    id,ts:id,item,qty,price,total:qty*price,mode,cust:mode==='credit'?cust:''
-  }).catch(e=>alert('Yazıla bilmədi: '+e.message));
-  $('item').value='';$('price').value='';$('cust').value='';$('qty').value=1;
+window.checkVerified=async()=>{
+  try{
+    await auth.currentUser.reload();
+    if(auth.currentUser.emailVerified){
+      $('verify').hidden=true;
+      alert('E-poçt təsdiqləndi');
+    }else{
+      alert('Hələ təsdiqlənməyib. E-poçtdakı linkə bas (spam qovluğuna da bax).');
+    }
+  }catch(e){alert('Yoxlana bilmədi. İnternetin olduğundan əmin ol.')}
 };
-
-window.delSale=id=>{
-  if(!confirm('Bu satış silinsin?'))return;
-  deleteDoc(doc(fs,'users',uid,'sales',String(id))).catch(e=>alert('Silinmədi: '+e.message));
+window.resendVerify=async()=>{
+  try{
+    await sendEmailVerification(auth.currentUser);
+    alert('Link göndərildi, e-poçtuna bax (spam qovluğuna da)');
+  }catch(e){alert('Göndərilmədi, bir az sonra yenə yoxla')}
 };
-
-window.pay=i=>{
-  const c=cur[i];
-  const a=parseFloat(prompt(c.name+' borcu: '+money(c.d)+'\nNə qədər ödədi?'));
-  if(!a||a<=0)return;
-  if(a>c.d+0.005){alert('Ödəniş borcdan çoxdur');return}
-  const id=Date.now();
-  setDoc(doc(fs,'users',uid,'pays',String(id)),{id,ts:id,cust:c.name,amount:a})
-    .catch(e=>alert('Yazıla bilmədi: '+e.message));
-};
-
-/* ---------- Ekran ---------- */
-function render(){
-  if(!uid)return;
-  const t=today();
-  const dS=db.sales.filter(s=>day(s.ts)===t);
-  $('todayList').innerHTML=dS.length?dS.slice().reverse().map(s=>
-    `<div class="row"><div>${esc(s.item)}<br><small>${s.qty} × ${s.price}${s.mode==='credit'?' · nisyə: '+esc(s.cust):''}</small></div>
-     <div>${money(s.total)} <button class="x" onclick="delSale(${s.id})">✕</button></div></div>`).join('')
-    :'<br><small>Bu gün hələ satış yoxdur</small>';
-
-  cur=debts();
-  $('debtList').innerHTML=cur.length?cur.map((c,i)=>
-    `<div class="row"><div>${esc(c.name)}<br><b class="red">${money(c.d)}</b></div>
-     <button class="btn" style="width:auto;padding:8px 14px" onclick="pay(${i})">Ödəniş</button></div>`).join('')
-    :'<br><small>Borclu yoxdur</small>';
-
-  $('custs').innerHTML=[...new Set(db.sales.filter(s=>s.cust).map(s=>s.cust))]
-    .map(n=>`<option value="${esc(n)}">`).join('');
-
-  const sum=a=>a.reduce((x,y)=>x+y.total,0);
-  const total=sum(dS);
-  const cash=sum(dS.filter(s=>s.mode==='cash'));
-  const cred=total-cash;
-  const pays=db.pays.filter(p=>day(p.ts)===t).reduce((x,p)=>x+p.amount,0);
-  const allDebt=cur.reduce((x,c)=>x+c.d,0);
-  $('stats').innerHTML=[['Satış',total],['Nağd',cash],['Nisyə',cred],['Borc ödənişi',pays],['Kassaya girən',cash+pays],['Ümumi borc',allDebt]]
-    .map(([a,b])=>`<div class="stat"><small>${a}</small><div class="big">${money(b)}</div></div>`).join('');
-
-  const byItem={};
-  dS.forEach(s=>byItem[s.item]=(byItem[s.item]||0)+s.total);
-  const top=Object.entries(byItem).sort((a,b)=>b[1]-a[1])[0];
-  const big=cur[0];
-  $('concl').innerHTML=dS.length
-    ?`<b>Gün nəticəsi:</b> ${dS.length} satış, cəmi ${money(total)}. Kassaya ${money(cash+pays)} girdi, ${money(cred)} nisyə getdi. `
-      +(top?`Ən çox gəlir gətirən mal: <b>${esc(top[0])}</b>. `:'')
-      +(big?`Ən böyük borclu: <b>${esc(big.name)}</b> (${money(big.d)}).`:'Borclu yoxdur.')
-    :'<b>Gün nəticəsi:</b> Bu gün hələ satış yoxdur.';
-
-  const waiting=pend.s||pend.p;
-  $('sync').textContent=waiting?(navigator.onLine?'☁ göndərilir…':'☁ internet yoxdur, gözləyir'):'☁ buluda yazılıb';
-}
-window.addEventListener('online',render);
-window.addEventListener('offline',render);
-
-/* ---------- Ehtiyat nüsxəsi ---------- */
-window.exp=()=>{
-  const b=new Blob([JSON.stringify({sales:db.sales,pays:db.pays})],{type:'application/json'});
-  const a=document.createElement('a');
-  a.href=URL.createObjectURL(b);
-  a.download='satis-ehtiyat-'+today()+'.json';
-  a.click();
-};
-
-window.imp=e=>{
-  const f=e.target.files[0];
-  if(!f)return;
-  const r=new FileReader();
-  r.onload=()=>{
-    try{
-      const d=JSON.parse(r.result);
-      if(!Array.isArray(d.sales)||!Array.isArray(d.pays))throw 0;
-      d.sales.forEach(s=>{const id=s.id||s.ts;if(id)setDoc(doc(fs,'users',uid,'sales',String(id)),{...s,id,ts:s.ts||id})});
-      d.pays.forEach(p=>{const id=p.id||p.ts;if(id)setDoc(doc(fs,'users',uid,'pays',String(id)),{...p,id,ts:p.ts||id})});
-      alert('Bərpa başladı, məlumat bir neçə saniyəyə görünəcək');
-    }catch{alert('Fayl səhvdir')}
-  };
-  r.readAsText(f);
-};
-
-/* ---------- Naviqasiya ---------- */
-document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
-  document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));
-  ['sale','debt','rep'].forEach(id=>$(id).hidden=id!==b.dataset.t);
-  render();
-});
-$('mode').onchange=()=>$('cust').style.display=$('mode').value==='credit'?'block':'none';
-
-if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
-</script>
-</body>
-</html>

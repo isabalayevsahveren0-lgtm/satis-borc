@@ -1,4 +1,4 @@
-const C='satis-v2';
+const C='satis-v3';
 const F=['./','index.html','manifest.json','icon-192.png','icon-512.png'];
 
 self.addEventListener('install',e=>{
